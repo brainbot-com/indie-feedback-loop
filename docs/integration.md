@@ -203,10 +203,12 @@ The judge finds the repository for `app` in this order:
    `registry/registry.json.in`, and its `source.repo`. An app that is
    published to Indie Boxes is normally already there.
 
-The judge's GitHub token must be able to read that repository and create
-issues in it. For a fine-grained token, add the repository to the token
-(Contents: read, Issues: read and write). The token also needs Contents: read
-on `brainbot-com/indie-box` to read the registry.
+The judge's GitHub credential must be able to read that repository and
+create issues in it. With the judge's GitHub App (Contents: read, Issues: read
+and write), add the repository to the App's installation: organisation →
+Settings → GitHub Apps → the App → Configure → Repository access. With a
+fine-grained token, add the repository to the token. Either also needs
+Contents: read on `brainbot-com/indie-box` to read the registry.
 
 **Apps built on another app.** If your app's Dockerfile builds `FROM` the
 image of another registry app (for example `FROM ghcr.io/brainbot-com/indie-chat`),
@@ -443,7 +445,8 @@ so this file must be merged there before a label can start a run.
    ```bash
    gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>
    ```
-   The agent's model use counts against that subscription's limits.
+   The agent's model use counts against that subscription's limits. In an
+   organisation it can be an organisation secret instead (step 5).
 2. **Workflow permissions**: Settings → Actions → General → Workflow
    permissions: "Read and write permissions", and tick "Allow GitHub Actions
    to create and approve pull requests". Or:
@@ -464,24 +467,46 @@ so this file must be merged there before a label can start a run.
 5. **The tracking board** (optional): the agent moves the issue's card to
    `In Progress` when it starts, and to `In Review` (a draft pull request was
    opened) or `Blocked` when it ends. The Actions `GITHUB_TOKEN` cannot change
-   projects, so:
+   projects, so the agent needs a credential of its own:
    - Create an environment `feedback-board` (Settings → Environments), with
      "Deployment branches: Selected branches → main" and no required
-     reviewers. A label event runs the workflow from the default branch, so
-     the agent can read the environment; a workflow on any other branch
-     cannot.
-   - Put the credential in it: the secret `PROJECT_TOKEN` (a classic token
-     with only the `project` scope), or the variable `BOARD_APP_ID` and the
-     secret `BOARD_APP_KEY` of a GitHub App with Projects read and write and
-     Issues read, installed on the repository.
-   - In `implement.yml`: `environment: feedback-board` on the job, and the
-     inputs `project-owner`, `project-number` and `project-token` (or
-     `board-app-id` and `board-app-key`), as in `examples/caller.yml`.
-   - Protect the default branch (reviewed pull requests, CODEOWNERS for
-     `.github/`), so nobody adds a workflow that reads the credential
-     unreviewed.
+     reviewers. Create it before the first run: a workflow that names a
+     missing environment makes GitHub create it without the branch rule. A
+     label event runs the workflow from the default branch, so the agent can
+     read the environment; a workflow on any other branch cannot.
+   - **In an organisation: a GitHub App** with Projects read and write and
+     Issues read, installed on the repository. This is normally the judge's
+     App (on `brainbot-com`: one App serves both). Put its private key in the
+     environment as the secret `BOARD_APP_KEY`, and in `implement.yml` pass
+     `board-app-id: ${{ vars.BOARD_APP_ID }}` and
+     `board-app-key: ${{ secrets.BOARD_APP_KEY }}`. The action asks the App
+     only for a token limited to this repository, Issues read and Projects
+     write, for each board step. The key itself can still make tokens with
+     all of the App's permissions, so protect the environment and the
+     default branch.
+   - **On a personal account** (testing): the secret `PROJECT_TOKEN` in the
+     environment (a classic token with the `project` scope) and
+     `project-token: ${{ secrets.PROJECT_TOKEN }}` instead of the App inputs.
+   - In `implement.yml`: `environment: feedback-board` on the job, and
+     `project-owner` (the board's owner) and `project-number`, as in
+     `examples/caller.yml`. With `project-number: ${{ vars.BOARD_NUMBER }}`,
+     the board's number is a setting: the agent runs without the board while
+     it is unset.
+   - Protect the default branch (reviewed pull requests; CODEOWNERS for
+     `.github/` if many people have write access), so nobody adds a workflow
+     that reads the credential unreviewed.
    A failure to update the board is a warning in the run's log and never
    fails the run.
+
+   **Once for the whole organisation** (organisation → Settings → Secrets
+   and variables → Actions), so a new repository needs less setup:
+   - the variables `BOARD_NUMBER` and `BOARD_APP_ID` (a workflow looks for a
+     variable in the environment, then the repository, then the
+     organisation);
+   - the secret `CLAUDE_CODE_OAUTH_TOKEN`, limited to the selected
+     repositories.
+   Not `BOARD_APP_KEY`: environments exist only per repository, and an
+   organisation secret cannot be limited to the default branch.
 
 ### Step 5: Run it
 
@@ -521,7 +546,8 @@ Feedback:
 
 - [ ] The app's registry id is known, and the judge can resolve it (registry
       or override).
-- [ ] The judge's token can read the app repository and create issues in it.
+- [ ] The judge's GitHub App (or token) can read the app repository and
+      create issues in it.
 - [ ] The app's server sends the payload with the shared secret and fills in
       `app`, `id`, `sentAt`, `deployment`, `commit` and `sender` itself.
 
@@ -535,5 +561,8 @@ Implementation agent:
 - [ ] Secret `CLAUDE_CODE_OAUTH_TOKEN`.
 - [ ] Workflow permissions: read and write, and pull requests allowed.
 - [ ] Labels `implement-agent`, `validated-feedback` and `feature` (and `bug`).
-- [ ] Optional board: the `feedback-board` environment (main only) with its
-      credential, and the `project-*` inputs in `implement.yml`.
+- [ ] Optional board: the `feedback-board` environment (main only, created
+      before the first run) with its credential (`BOARD_APP_KEY`, or
+      `PROJECT_TOKEN` on a personal account), the App installed on the
+      repository, `BOARD_NUMBER` and `BOARD_APP_ID` set (organisation or
+      environment), and the board inputs in `implement.yml`.

@@ -20,13 +20,20 @@ subdomain; apps post reports to `https://<subdomain>/feedback`.
    ```
    With an override (testing on a fork), put the JSON file under
    `/srv/indie-feedback-loop/` and set `APPS_OVERRIDE` to its path.
+   With a GitHub App (see `.env.example`), copy its private key there too and
+   set `GITHUB_APP_ID` and `GITHUB_APP_KEY_FILE`:
+   ```
+   install -m 600 <downloaded>.pem /srv/indie-feedback-loop/github-app.pem
+   ```
 4. Build the runner image the judge starts per report, then start it all:
    ```
    docker build -f judge/Dockerfile.runner -t indie-feedback-runner:latest judge
    cd deploy && docker compose up -d --build
    ```
 5. Check: `curl https://<subdomain>/health` answers
-   `{"ok":true,...,"dryRun":false}` once `GITHUB_TOKEN` is set.
+   `{"ok":true,...,"dryRun":false}` once the GitHub App or `GITHUB_TOKEN` is
+   set. With an App, `docker compose logs judge` shows `GitHub: GitHub App
+   <id>, installation <n>, token ok` at the start.
 
 ## Each app
 

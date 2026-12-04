@@ -7,8 +7,9 @@
 # The tracking board (optional): the job runs in the environment
 # `feedback-board`, which only the default branch may use (Settings ->
 # Environments -> Deployment branches: main) and which holds the board's
-# credential, so no workflow on another branch can read it. Delete the
-# environment line and the project-* inputs to run without a board.
+# credential, so no workflow on another branch can read it. Create the
+# environment before the first run. Delete the environment line and the
+# board inputs to run without a board.
 name: Implement issue
 
 on:
@@ -37,10 +38,11 @@ jobs:
           github-token: ${{ github.token }}
           # for the end-to-end check: only the names in e2e.secrets are used
           secrets: ${{ toJSON(secrets) }}
-          # the tracking board: its owner and number, and one credential
-          project-owner: OWNER
-          project-number: NUMBER
-          project-token: ${{ secrets.PROJECT_TOKEN }}
-          # or a GitHub App instead of project-token:
-          # board-app-id: ${{ vars.BOARD_APP_ID }}
-          # board-app-key: ${{ secrets.BOARD_APP_KEY }}
+          # the tracking board: its owner, its number (an organisation or
+          # environment variable; unset = no board) and the GitHub App
+          project-owner: brainbot-com
+          project-number: ${{ vars.BOARD_NUMBER }}
+          board-app-id: ${{ vars.BOARD_APP_ID }}
+          board-app-key: ${{ secrets.BOARD_APP_KEY }}
+          # or, on a personal account, a token instead of the App inputs:
+          # project-token: ${{ secrets.PROJECT_TOKEN }}
