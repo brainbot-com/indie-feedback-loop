@@ -47,7 +47,9 @@ function claude({ prompt, system, model, tools, allowed, maxTurns }) {
   catch { return { is_error: true, subtype: 'no_result', result: ((r.stderr || '') + (r.stdout || '')).slice(-1500) || 'Claude Code exited ' + r.status }; }
 }
 
-const implementSystem = fill('rules.md', { PROTECTED: config.protected.map(p => '`' + p + '`').join(', ') });
+/* the run's rules, then the coding principles the change must follow */
+const implementSystem = fill('rules.md', { PROTECTED: config.protected.map(p => '`' + p + '`').join(', ') })
+  + '\n\n' + fs.readFileSync(path.join(HERE, 'principles.md'), 'utf8');
 const allowed = ['Read', 'Edit', 'Write', 'Grep', 'Glob', ...allowedBash(config)];
 const outcome = { status: 'unproven', attempts: [] };
 let failure = '';
