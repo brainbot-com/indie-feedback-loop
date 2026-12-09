@@ -13,9 +13,10 @@
    report.json (what came in), images/, video.<ext> and frames/ (a screen
    recording and the frames the model was shown, frames.json), pi.jsonl (the
    model's whole run), verdict.json, and for a valid report issue.md + filed.json
-   (where it was filed, and whether the board card was added). Without a
-   GITHUB_TOKEN it runs DRY: nothing is sent to GitHub, issue.md is written
-   all the same. */
+   (where it was filed, and whether the board card was added). Its GitHub
+   credential is a token (GITHUB_TOKEN) or a GitHub App (GITHUB_APP_ID and
+   GITHUB_APP_KEY_FILE, lib/github-auth.mjs). Without either it runs DRY:
+   nothing is sent to GitHub, issue.md is written all the same. */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,6 +26,7 @@ import { prepareCode, releaseCode, judge, extractFrames, JUDGE_APIS } from './ju
 import { createRegistry, findUpstream } from './registry.js';
 import { readRepoConfig } from '../lib/repo-config.mjs';
 import { createBoard } from '../lib/project.mjs';
+import { createGitHubAuth } from '../lib/github-auth.mjs';
 
 /* a .env beside the service, when run without docker (compose passes env_file) */
 try { process.loadEnvFile(path.join(import.meta.dirname, '.env')); } catch { /* none */ }
@@ -44,7 +46,11 @@ const cfg = {
   registryPath: String(env.REGISTRY_PATH || 'registry/registry.json.in').trim(),
   registryFile: String(env.REGISTRY_FILE || '').trim(),
   overrideFile: String(env.APPS_OVERRIDE || '').trim(),
+  /* GitHub: a token, or a GitHub App (its ID and private key file) */
   token: String(env.GITHUB_TOKEN || '').trim(),
+  appId: String(env.GITHUB_APP_ID || '').trim(),
+  appKeyFile: String(env.GITHUB_APP_KEY_FILE || '').trim(),
+  appInstallationId: String(env.GITHUB_APP_INSTALLATION_ID || '').trim(),
   label: String(env.GITHUB_LABEL || 'validated-feedback').trim(),
   dataDir: path.resolve(env.DATA_DIR || '/data'),
   runnerImage: String(env.RUNNER_IMAGE || 'feedback-judge-runner:latest').trim(),
@@ -56,7 +62,7 @@ const cfg = {
   /* general feedback is filed here (owner/name), not in the app's repo */
   feedbackRepo: String(env.FEEDBACK_REPO || '').trim(),
   /* the tracking board: a GitHub Project owned by this account or
-     organisation, by its number; the token needs the project scope */
+     organisation, by its number; the credential must be able to change it */
   projectOwner: String(env.PROJECT_OWNER || '').trim(),
   projectNumber: String(env.PROJECT_NUMBER || '').trim(),
 };
@@ -73,12 +79,22 @@ if (cfg.feedbackRepo && !/^[\w.-]+\/[\w.-]+$/.test(cfg.feedbackRepo)) { console.
 if (!cfg.projectOwner !== !cfg.projectNumber) { console.error('feedback-judge: set both PROJECT_OWNER and PROJECT_NUMBER, or neither'); process.exit(1); }
 const reportsDir = path.join(cfg.dataDir, 'reports');
 fs.mkdirSync(reportsDir, { recursive: true });
-const DRY = !cfg.token;
+/* the GitHub credential; a bad setting stops the start */
+let github;
+try {
+  let privateKey = '';
+  if (cfg.appKeyFile) {
+    try { privateKey = fs.readFileSync(cfg.appKeyFile, 'utf8'); }
+    catch (e) { throw new Error('GITHUB_APP_KEY_FILE: ' + e.message); }
+  }
+  github = createGitHubAuth({ token: cfg.token, appId: cfg.appId, privateKey, installationId: cfg.appInstallationId });
+} catch (e) { console.error('feedback-judge: ' + e.message); process.exit(1); }
+const DRY = github.mode === 'none';
 /* the board, when configured and not in a dry run; a bad setting stops the
    start, a failing call later only gives a warning */
 let board = null;
 if (cfg.projectOwner && !DRY) {
-  try { board = createBoard({ token: cfg.token, owner: cfg.projectOwner, number: cfg.projectNumber }); }
+  try { board = createBoard({ token: github.token, owner: cfg.projectOwner, number: cfg.projectNumber }); }
   catch (e) { console.error('feedback-judge: PROJECT_OWNER / PROJECT_NUMBER: ' + e.message); process.exit(1); }
 }
 
@@ -86,7 +102,7 @@ if (cfg.projectOwner && !DRY) {
 async function gh(method, url, body) {
   const res = await fetch('https://api.github.com' + url, {
     method,
-    headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+    headers: { Authorization: 'Bearer ' + await github.token(), Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
                ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(20000),
@@ -106,9 +122,9 @@ const registry = createRegistry({
   overrideFile: cfg.overrideFile,
   load: async () => {
     if (cfg.registryFile) return JSON.parse(fs.readFileSync(cfg.registryFile, 'utf8'));
-    if (!cfg.token) throw new Error('without GITHUB_TOKEN set REGISTRY_FILE (a local registry.json.in) or APPS_OVERRIDE');
+    if (DRY) throw new Error('without a GitHub credential (GITHUB_TOKEN or a GitHub App) set REGISTRY_FILE (a local registry.json.in) or APPS_OVERRIDE');
     const res = await fetch(`https://api.github.com/repos/${cfg.registryRepo}/contents/${cfg.registryPath}`, {
-      headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github.raw+json', 'X-GitHub-Api-Version': '2022-11-28' },
+      headers: { Authorization: 'Bearer ' + await github.token(), Accept: 'application/vnd.github.raw+json', 'X-GitHub-Api-Version': '2022-11-28' },
       signal: AbortSignal.timeout(20000),
     });
     if (!res.ok) throw new Error(`GitHub ${cfg.registryRepo}/${cfg.registryPath}: ${res.status}`);
@@ -130,12 +146,12 @@ async function process1(id) {
     const app = await registry.resolve(report.app);
     if (!app) throw new Error(`the app "${report.app}" is not in the registry (any more)`);
     const issues = await knownIssues(app.repo);
-    code = await prepareCode({ dataDir: cfg.dataDir, app, token: cfg.token, commit: report.commit, workDir });
+    code = await prepareCode({ dataDir: cfg.dataDir, app, token: await github.token(), commit: report.commit, workDir });
     /* built on another registry app? Then that one is checked out too */
     const upstream = findUpstream(code.dirs.main, await registry.apps(), app.id);
     if (upstream) {
       await releaseCode({ mirrors: code.mirrors, workDir });
-      code = await prepareCode({ dataDir: cfg.dataDir, app, upstream, token: cfg.token, commit: report.commit, workDir });
+      code = await prepareCode({ dataDir: cfg.dataDir, app, upstream, token: await github.token(), commit: report.commit, workDir });
     }
     const rc = readRepoConfig(code.dirs.repo);
     const repoConfig = rc.config || null;
@@ -240,9 +256,12 @@ app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: e
 app.listen(cfg.port, () => {
   console.log(`feedback-judge on :${cfg.port}, model ${cfg.model} at ${cfg.url}, apps from ` +
     (cfg.registryFile || `${cfg.registryRepo}/${cfg.registryPath}`) + (cfg.overrideFile ? ` + ${cfg.overrideFile}` : '') +
-    (DRY ? ' (DRY RUN: no GITHUB_TOKEN)' : '') +
+    (DRY ? ' (DRY RUN: no GitHub credential)' : `; GitHub: ${github.describe()}`) +
     `; feedback to ${cfg.feedbackRepo || '(not filed, no FEEDBACK_REPO)'}` +
     (board ? `; board ${cfg.projectOwner} #${cfg.projectNumber}` : '; no board'));
+  /* an App's first token, to show at once whether the key and the
+     installation work; a failure is only a warning (GitHub may be down) */
+  if (github.mode === 'app') github.token().then(() => console.log(`GitHub: ${github.describe()}, token ok`), e => console.warn('GitHub: ' + e.message));
   if (queue.length) console.log(`resuming ${queue.length} report(s) without a verdict`);
   drain();
 });
